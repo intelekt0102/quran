@@ -5604,11 +5604,12 @@
     const undoStack = [];
     let drawMode = false, drawTool = "pen", drawColor = COLORS[0];
     let isRecording = false, starting = false, recorder = null, recStream = null, recChunks = [];
-    let recVerse = null, recStartAt = 0, recTimer = null, recPanelOpen = false;
-    const recordings = new Map();               // оят коди -> { url, blob, ext }
-    let minePlayer = null, minePlaying = false, compareArmed = false, compareVerse = null;
+    let recVerse = null, recAb = null, recStartAt = 0, recTimer = null, recPanelOpen = false;
+    const recordings = new Map();               // оят коди -> { url, blob, ext, ab }
+    let minePlayer = null, minePlaying = false;
+    let compareRun = null;                      // қори → мен солиштириш жараёни
     const canvases = {};
-    let dock, dockMem, dockDraw, dockRec, dockStat, toolbar, panel, lastVerse, lastSig = "";
+    let dock, dockMem, dockDraw, dockRec, dockStat, toolbar, panel, lastSig = "", lastCtx = "";
 
     /* ---------- фойдаланувчи бўйича сақлаш ---------- */
     function userTag() {
@@ -5739,7 +5740,7 @@
             if (!b) return;
             b.blur();
             const act = b.dataset.act;
-            if (act === "close") { stopMine(); recPanelOpen = false; renderRecPanel(); refreshDock(); }
+            if (act === "close") { stopMine(); cancelCompare(true); recPanelOpen = false; renderRecPanel(); refreshDock(); }
             else if (act === "rec") startRecording();
             else if (act === "stop") stopRecording();
             else if (act === "mine") { if (minePlaying) stopMine(); else startMine(); }
@@ -5998,6 +5999,14 @@
     }
     function extFor(t) { return /mp4/.test(t) ? "m4a" : /ogg/.test(t) ? "ogg" : "webm"; }
 
+    // А-Б оралиғи билан боғлиқ ёрдамчилар
+    function hasAB() { return pointA !== null && pointB !== null; }
+    function rangeText(ab) { return `${(ab.a - ab.off).toFixed(1)}–${(ab.b - ab.off).toFixed(1)}с`; }
+    function sameRange(rec) {
+        return !!(rec && rec.ab && hasAB() && rec.ab.folder === currentFolder &&
+            Math.abs(rec.ab.a - pointA) < 0.06 && Math.abs(rec.ab.b - pointB) < 0.06);
+    }
+
     // қорининг овозини тўхтатади (ёзув пайтида микрофонга тушиб қолмаслиги учун)
     function pauseReciter() {
         try { audio.pause(); } catch (_) { }
@@ -6013,18 +6022,30 @@
         panel.style.display = "block";
         const v = isRecording ? recVerse : currentVerse;
         const rec = v ? recordings.get(v) : null;
+        const abOn = hasAB();
         let body;
         if (isRecording) {
             body = `<div class="rp-row"><span class="rp-dot"></span><b id="rpTimer">${format((Date.now() - recStartAt) / 1000)}</b>
-                <button data-act="stop" class="rp-stop">■ Тўхтатиш</button></div>`;
+                <button data-act="stop" class="rp-stop">■ Тўхтатиш</button></div>` +
+                (recAb ? `<div class="rp-hint" style="margin-top:6px">Оралиқ ёзилмоқда: А-Б ${rangeText(recAb)}</div>` : "");
         } else if (!v) {
             body = `<div class="rp-hint">Аввал оятни танланг</div>`;
         } else {
-            body = `<div class="rp-row"><button data-act="rec">● ${rec ? "Қайта ёзиш" : "Ёзиш"}</button>` +
+            const same = sameRange(rec);
+            const recLabel = abOn ? (same ? "Оралиқни қайта ёзиш" : "Оралиқни ёзиш") : (rec ? "Қайта ёзиш" : "Ёзиш");
+            let info = "";
+            if (rec) {
+                info = `Ёзув: ${rec.ab ? "А-Б " + rangeText(rec.ab) : "бутун оят"}`;
+                if (abOn && !same) info += " · жорий А-Б дан фарқли";
+            } else if (abOn) {
+                info = `Ёзилади: А-Б ${rangeText({ a: pointA, b: pointB, off: segStart() })}`;
+            }
+            body = `<div class="rp-row"><button data-act="rec">● ${recLabel}</button>` +
                 (rec ? `<button data-act="mine">${minePlaying ? "❚❚ Тўхтатиш" : "▶ Менинг овозим"}</button>
-                        <button data-act="compare" title="Аввал қори, кейин сизнинг овозингиз">⇄ Қори → Мен</button>
+                        <button data-act="compare" title="Аввал қори${rec.ab ? " (ёзув оралиғини)" : ""}, кейин сизнинг овозингиз">⇄ Қори${rec.ab ? " (А-Б)" : ""} → Мен</button>
                         <button data-act="save" title="Юклаб олиш">⬇</button>
-                        <button data-act="del" title="Ўчириш">🗑</button>` : "") + `</div>`;
+                        <button data-act="del" title="Ўчириш">🗑</button>` : "") + `</div>` +
+                (info ? `<div class="rp-hint" style="margin-top:6px">${info}</div>` : "");
         }
         panel.innerHTML = `<div class="rp-head"><span>🎙 ${v ? verseLabel(v) : "—"}</span>` +
             (isRecording ? "" : `<button class="rp-x" data-act="close">✕</button>`) + `</div>${body}`;
@@ -6041,6 +6062,7 @@
         }
         starting = true;
         stopMine();
+        cancelCompare(false);
         pauseReciter();
         let stream;
         try {
@@ -6061,6 +6083,8 @@
         recStream = stream;
         recChunks = [];
         recVerse = verse;
+        // А-Б белгиланган бўлса, ёзув шу оралиққа боғланади
+        recAb = hasAB() ? { a: pointA, b: pointB, folder: currentFolder, off: segStart() } : null;
         recorder.ondataavailable = (e) => { if (e.data && e.data.size) recChunks.push(e.data); };
         recorder.onstop = finishRecording;
         recorder.start();
@@ -6085,8 +6109,8 @@
         if (blob.size > 0 && dur > 0.4) {
             const old = recordings.get(recVerse);
             if (old) URL.revokeObjectURL(old.url);
-            recordings.set(recVerse, { url: URL.createObjectURL(blob), blob, ext: extFor(type) });
-            showStatus("Овоз ёзилди", 1800);
+            recordings.set(recVerse, { url: URL.createObjectURL(blob), blob, ext: extFor(type), ab: recAb });
+            showStatus(recAb ? `Оралиқ ёзилди (А-Б ${rangeText(recAb)})` : "Овоз ёзилди", 2200);
         } else {
             showStatus("Ёзув жуда қисқа", 2000);
         }
@@ -6097,6 +6121,7 @@
     function startMine() {
         const rec = currentVerse && recordings.get(currentVerse);
         if (!rec) return false;
+        cancelCompare(false);
         pauseReciter();
         stopMine();
         const p = new Audio(rec.url);
@@ -6111,13 +6136,61 @@
         if (minePlaying) { minePlaying = false; }
         renderRecPanel();
     }
-    function compare() {
-        if (!currentVerse || !recordings.has(currentVerse)) return;
-        stopMine();
-        compareArmed = true;
-        compareVerse = currentVerse;
-        playVerse(currentVerse, true, false, selectedVersesRange.length > 1);   // қори бошидан ўқийди, тугагач — менинг овозим
+
+    /* ---- Қори → Мен: қори ёзув оралиғини (ёки бутун оятни) бир марта ўқийди, кейин менинг овозим ---- */
+    function cancelCompare(pauseAudio) {
+        if (!compareRun) return;
+        clearInterval(compareRun.timer);
+        compareRun = null;
+        isABLooping = false;
+        if (pauseAudio) { try { audio.pause(); } catch (_) { } playBtn.innerHTML = ICONS.play; }
     }
+    function compareTick() {
+        const run = compareRun;
+        if (!run) return;
+        if (audio.currentTime >= run.b - 0.01 || (audio.ended && Date.now() - run.t0 > 300)) {
+            const verse = run.verse;
+            cancelCompare(false);
+            try { audio.pause(); } catch (_) { }
+            playBtn.innerHTML = ICONS.play;
+            setTimeout(() => {
+                if (!isRecording && !minePlaying && !compareRun && currentVerse === verse && recordings.has(verse)) startMine();
+            }, 300);
+        } else if (audio.paused) {                 // кимдир тўхтатиб қўйди
+            cancelCompare(false);
+            playBtn.innerHTML = ICONS.play;
+        }
+    }
+    function compare() {
+        const verse = currentVerse;
+        const rec = verse && recordings.get(verse);
+        if (!rec || isRecording) return;
+        stopMine();
+        cancelCompare(false);
+        let a, b;
+        if (rec.ab) {
+            if (rec.ab.folder !== currentFolder) {
+                showStatus("Бу ёзув бошқа қори овозидаги оралиқ учун. Ўша қорини танланг", 4500);
+                return;
+            }
+            a = rec.ab.a; b = rec.ab.b;
+        } else {
+            a = segStart(); b = segEnd();
+        }
+        if (!(b > a + 0.05)) { showStatus("Қори оралиғини аниқлаб бўлмади", 2500); return; }
+        pauseReciter();
+        isABLooping = true;                        // оят оралиғи ўз-ўзидан тугаб, кейинги оятга ўтиб кетмасин
+        audio.currentTime = a;
+        audio.playbackRate = speeds[speedIndex];
+        const run = { verse, b, t0: Date.now(), timer: null };
+        compareRun = run;
+        audio.play()
+            .then(() => { if (compareRun === run) playBtn.innerHTML = ICONS.pause; })
+            .catch(() => { if (compareRun === run) { cancelCompare(false); playBtn.innerHTML = ICONS.play; } });
+        run.timer = setInterval(compareTick, 10);
+        showStatus(rec.ab ? "Қори: А-Б оралиғи → Сиз" : "Қори → Сиз", 2000);
+    }
+
     function saveMine() {
         const rec = currentVerse && recordings.get(currentVerse);
         if (!rec) return;
@@ -6148,6 +6221,7 @@
     playVerse = function () {
         if (isRecording) stopRecording();      // бошқа оятга ўтилса, ёзув тугайди
         stopMine();
+        cancelCompare(false);
         return _playVerse.apply(this, arguments);
     };
 
@@ -6155,21 +6229,33 @@
     togglePlay = function () {
         if (isRecording) { stopRecording(); return; }
         if (minePlaying) { stopMine(); return; }
+        if (compareRun) { cancelCompare(true); return; }
         return _togglePlay.apply(this, arguments);
     };
 
-    const _handleVerseEnded = handleVerseEnded;
-    handleVerseEnded = function () {
-        if (compareArmed) {
-            compareArmed = false;
-            if (currentVerse === compareVerse && recordings.has(compareVerse)) {
-                playBtn.innerHTML = ICONS.play;
-                startMine();                   // қори тугади — энди менинг овозим
-                return;
-            }
-        }
-        return _handleVerseEnded.apply(this, arguments);
+    const _clearABLoop = clearABLoop;
+    clearABLoop = function () {
+        cancelCompare(false);                  // А-Б тозаланса, солиштириш ҳам тўхтайди
+        return _clearABLoop.apply(this, arguments);
     };
+
+    const _startABLoop = startABLoop;
+    startABLoop = function () {
+        if (isRecording) { showStatus("Ёзув пайтида қори ўйнамайди", 2000); return; }
+        cancelCompare(false);
+        stopMine();
+        return _startABLoop.apply(this, arguments);
+    };
+
+    if (typeof restartVerse === "function") {
+        const _restartVerse = restartVerse;
+        restartVerse = function () {
+            if (isRecording) { showStatus("Ёзув пайтида қори ўйнамайди", 2000); return; }
+            cancelCompare(false);
+            stopMine();
+            return _restartVerse.apply(this, arguments);
+        };
+    }
 
     document.addEventListener("keydown", (e) => {
         const t = e.target && e.target.tagName;
@@ -6195,7 +6281,11 @@
     if (isBookMode && typeof openLeftPage === "number") afterRender(leftHolder, openLeftPage);
     updateSurahBadges();
     refreshDock();
-    setInterval(() => { if (currentVerse !== lastVerse) { lastVerse = currentVerse; refreshDock(); } }, 200);
+    // оят, қори ёки А-Б ўзгарса, панелни янгилаш
+    setInterval(() => {
+        const ctx = currentVerse + "|" + pointA + "|" + pointB + "|" + currentFolder;
+        if (ctx !== lastCtx) { lastCtx = ctx; refreshDock(); }
+    }, 200);
 })();
 </script>
 
