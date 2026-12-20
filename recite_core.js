@@ -77,8 +77,9 @@
                 const c = cost[i][j];
                 if (c === Infinity) continue;
                 if (i < n && j < m) { const s = similarity(exp[i], heard[j]); relax(i + 1, j + 1, c + subCost(s), ["sub", s]); }
-                if (i < n) relax(i + 1, j, c + 1, ["del"]);
-                if (j < m) relax(i, j + 1, c + 1, ["ins"]);
+                // teng holatda so'zni oldinroq joylashtiramiz: oxirdagi tushgan/ortiqcha so'z biroz arzonroq
+                if (i < n) relax(i + 1, j, c + (j === m ? 0.99 : 1), ["del"]);
+                if (j < m) relax(i, j + 1, c + (i === n ? 0.99 : 1), ["ins"]);
                 if (i + 1 < n && j < m) {
                     const s = similarity(exp[i] + exp[i + 1], heard[j]);
                     if (s >= JOIN_LIMIT) relax(i + 2, j + 1, c + subCost(s), ["merge", s]);
