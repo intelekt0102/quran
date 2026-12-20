@@ -38,7 +38,7 @@ va brauzerda saqlanadi.
 - Yashil chiziqli oyatdan boshlab o'qiyvering. To'g'ri o'qilgan oyatlar
   ketma-ket o'zi ochiladi.
 - Xato o'qilgan oyat qizil bo'lib yopiq qoladi. Uni bosib, qayta o'qish mumkin.
-- To'xtab 2.5 soniya jim tursangiz, joriy oyat shu paytgacha o'qilgani bo'yicha
+- To'xtab 4 soniya jim tursangiz, joriy oyat shu paytgacha o'qilgani bo'yicha
   baholanadi (yoki **Enter** ni bosing).
 - Boshqa oyatni o'qimoqchi bo'lsangiz, o'sha oyat ustiga bosing.
 - «Кейингиси» — oyatni ochmasdan keyingisiga o'tish.

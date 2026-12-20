@@ -21,7 +21,7 @@
     const QURAN_TEXT_URL = "https://cdn.jsdelivr.net/gh/fawazahmed0/quran-api@1/editions/ara-quransimple";
     const ALLOW_CLOSE = true;           // "deyarli to'g'ri" so'z ham o'tadi (false — qattiqroq)
 
-    const SILENCE_MS = 2500;            // shuncha jimlik bo'lsa — joriy oyat o'qilgani bo'yicha baholanadi
+    const SILENCE_MS = 4000;            // shuncha jimlik bo'lsa — joriy oyat o'qilgani bo'yicha baholanadi (to'g'ri oyat buni kutmaydi)
     const PAUSE_MS = 450;               // qisqa to'xtash (vaqf) — shu joyda bo'lak kesilib, darrov tekshiriladi
     const MIN_SEG_S = 2.5;              // bo'lak shundan qisqa bo'lsa, keyingisiga qo'shiladi (qisqa bo'lakda model adashadi)
     const MAX_SEG_S = 12;               // to'xtamay o'qilsa ham shuncha soniyada bo'lak kesiladi
@@ -350,7 +350,7 @@
             chunks: [], base: 0, total: 0, segStart: 0, segSpeech: false,
             rs: { pos: 0, prev: 0 },
             noise: 0, noiseN: 0, loud: 0, spoke: false, quietSamples: 0,
-            texts: [], nextIdx: 0, inflight: 0, buf: "",
+            texts: [], nextIdx: 0, inflight: 0, buf: "", finalizeWanted: false,
             chain: Promise.resolve(), closed: false
         };
         state = "listening";
@@ -388,10 +388,13 @@
             transcribe(pcm).then(t => { se.texts[idx] = t; }, () => { se.texts[idx] = ""; })
                 .then(() => { se.inflight--; consume(se); });
         }
-        if (thenFinalize) se.chain = se.chain.then(() => waitIdle(se)).then(() => finalize(se));
+        if (thenFinalize) { se.finalizeWanted = true; maybeFinalize(se); }
     }
-    function waitIdle(se) {
-        return new Promise(res => { const t = () => (se.closed || (se.inflight === 0 && se.nextIdx === se.texts.length)) ? res() : setTimeout(t, 50); t(); });
+    // baholash barcha bo'laklar matnga aylangandan keyin (navbatni to'xtatmasdan)
+    function maybeFinalize(se) {
+        if (!se.finalizeWanted || se.closed || se.inflight > 0 || se.nextIdx < se.texts.length) return;
+        se.finalizeWanted = false;
+        se.chain = se.chain.then(() => finalize(se));
     }
 
     function onAudio(input) {
@@ -437,6 +440,8 @@
             if (t) { se.buf = (se.buf + " " + t).trim(); added = true; }
         }
         if (added) se.chain = se.chain.then(() => advance(se));
+        se.chain = se.chain.catch(e => console.warn(e));
+        maybeFinalize(se);
         render();
     }
 
