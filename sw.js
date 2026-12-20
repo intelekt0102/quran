@@ -8,7 +8,7 @@
  *
  * Yangi versiya chiqarganda CACHE_VERSION ni oshiring (masalan v2).
  */
-const CACHE_VERSION = 'v17';
+const CACHE_VERSION = 'v18';
 const SHELL_CACHE = `quran-shell-${CACHE_VERSION}`;
 const IMAGE_CACHE = 'quran-images-v1';   // rasmlar versiyaga bog'lanmagan: yangilanganda qayta yuklanmasin
 const FONT_CACHE = 'quran-fonts-v1';
@@ -21,6 +21,7 @@ const SHELL_FILES = [
   './translation.js',
   './Alijon_qori_timings.js',
   './Husary_qori_timings.js',
+  './recite_check.js',
   './manifest.json',
   './icon-192.png',
   './icon-512.png'
