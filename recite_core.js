@@ -113,13 +113,16 @@
     }
 
     /* Bitta oyatni tekshirish. allowClose: "deyarli to'g'ri" so'z ham o'tadimi */
+    /* Oyat so'zlari (1-oyat boshidagi basmala olib tashlanadi, Fotihadan tashqari) */
+    function ayahWords(ayahText, surah, ayah) {
+        let p = String(ayahText || "").split(/\s+/).filter(Boolean);
+        if (ayah === 1 && surah !== 1 && surah !== 9 && p.length > 4 &&
+            p.slice(0, 4).every((w, k) => similarity(normalize(w), BISMILLAH[k]) === 1)) p = p.slice(4);
+        return p;
+    }
+
     function checkAyah(ayahText, heardText, surah, ayah, allowClose) {
-        let text = String(ayahText || "");
-        if (ayah === 1 && surah !== 1 && surah !== 9) {      // oyat 1 boshidagi basmalani olib tashlash
-            const p = text.split(/\s+/);
-            if (p.length > 4 && p.slice(0, 4).every((w, k) => similarity(normalize(w), BISMILLAH[k]) === 1)) text = p.slice(4).join(" ");
-        }
-        const expected = text.split(/\s+/).filter(Boolean).map(w => [ayah, w]);
+        const expected = ayahWords(ayahText, surah, ayah).map(w => [ayah, w]);
         const results = align(expected, heardText, surah, ayah);
         const ok = allowClose === false ? ["correct"] : ["correct", "close"];
         const counts = { correct: 0, close: 0, wrong: 0, missing: 0, extra: 0 };
@@ -135,7 +138,7 @@
         };
     }
 
-    const api = { normalize, words, similarity, align, checkAyah };
+    const api = { normalize, words, similarity, align, checkAyah, ayahWords };
     if (typeof module !== "undefined" && module.exports) module.exports = api;
     else root.ReciteCore = api;
 })(typeof window !== "undefined" ? window : globalThis);
