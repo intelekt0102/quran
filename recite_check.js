@@ -21,7 +21,10 @@
     const QURAN_TEXT_URL = "https://cdn.jsdelivr.net/gh/fawazahmed0/quran-api@1/editions/ara-quransimple";
     const ALLOW_CLOSE = true;           // "deyarli to'g'ri" so'z ham o'tadi (false — qattiqroq)
 
-    const SILENCE_MS = 2000;            // gapdan keyin shuncha jimlik bo'lsa — o'qish tugadi
+    const SILENCE_MS = 1500;            // gapdan keyin shuncha jimlik bo'lsa — o'qish tugadi
+    const PAUSE_MS = 400;               // qisqa to'xtash (vaqf) — shu joyda bo'lak kesilib, darrov tekshiriladi
+    const MIN_SEG_S = 1.0;              // bo'lak shundan qisqa bo'lsa, keyingisiga qo'shiladi
+    const MAX_SEG_S = 12;               // to'xtamay o'qilsa ham shuncha soniyada bo'lak kesiladi
     const MAX_RECORD_MS = 180000;       // bitta oyat uchun eng ko'pi 3 daqiqa
     const CHECK_TIMEOUT_MS = 90000;     // bitta oyatni tekshirish uchun eng ko'p vaqt
 
@@ -75,24 +78,13 @@
         return surahText[s][a - 1];
     }
 
-    /* ---------- ovozni 16 kHz ga o'tkazish ---------- */
-    async function toPcm16k(blob) {
-        const buf = await blob.arrayBuffer();
-        const Ctx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-        const decoded = await new Ctx(1, 16000, 16000).decodeAudioData(buf);
-        const off = new Ctx(1, Math.max(1, Math.ceil(decoded.duration * 16000)), 16000);
-        const src = off.createBufferSource();
-        src.buffer = decoded; src.connect(off.destination); src.start();
-        return (await off.startRendering()).getChannelData(0).slice();
-    }
-
     /* ---------- ҳолат ---------- */
     const passed = new Set();           // to'g'ri o'qilib, ochilgan oyatlar
     let on = false;                     // rejim yoqilganmi
     let state = "idle";                 // idle | listening | checking | error | done
     let target = null;                  // hozir o'qilishi kerak bo'lgan oyat ("002-005")
-    let stream = null, actx = null, analyser = null, recorder = null, chunks = [];
-    let vadTimer = null, listenToken = 0, lastResult = null, lastError = "";
+    let stream = null, actx = null, micSrc = null, proc = null;
+    let sess = null, listenToken = 0, lastResult = null, lastError = "";
     let btn = null, panel = null;
 
     /* ---------- ёрдамчилар ---------- */
@@ -113,11 +105,6 @@
     function esc(t) {
         return String(t == null ? "" : t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
     }
-    function pickMime() {
-        const list = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"];
-        return list.find(m => window.MediaRecorder && MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)) || "";
-    }
-    function extFor(t) { return /mp4/.test(t) ? "m4a" : /ogg/.test(t) ? "ogg" : "webm"; }
 
     /* ---------- кўриниш ---------- */
     function buildUI() {
@@ -273,15 +260,16 @@
     /* ---------- микрофон ---------- */
     async function openMic() {
         if (stream) return true;
-        if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) {
+        if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
             showStatus("Бу қурилмада овоз ёзиб бўлмайди (HTTPS ва янги браузер керак)", 4000);
             return false;
         }
-        // AudioContext tugma bosilgan zahoti yaratiladi (iPhone'da keyin ruxsat bermaydi)
-        try {
-            actx = new (window.AudioContext || window.webkitAudioContext)();
-            if (actx.state === "suspended") actx.resume().catch(() => { });
-        } catch (_) { actx = null; }
+        // AudioContext tugma bosilgan zahoti yaratiladi (iPhone'da keyin ruxsat bermaydi).
+        // Iloji bo'lsa 16 kHz da ochamiz: brauzer o'zi to'g'ri qayta namunalaydi.
+        const AC = window.AudioContext || window.webkitAudioContext;
+        try { actx = new AC({ sampleRate: 16000 }); } catch (_) { try { actx = new AC(); } catch (_) { actx = null; } }
+        if (actx && actx.state === "suspended") actx.resume().catch(() => { });
+        if (!actx) { showStatus("Бу браузерда овозни ўқиб бўлмайди", 4000); return false; }
         try {
             stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
         } catch (err) {
@@ -290,32 +278,57 @@
             return false;
         }
         try {
-            const src = actx.createMediaStreamSource(stream);
-            analyser = actx.createAnalyser();
-            analyser.fftSize = 2048;
-            src.connect(analyser);
-        } catch (_) { analyser = null; }   // jimlikni aniqlab bo'lmasa — «Тугатдим» tugmasi bilan ishlaydi
+            micSrc = actx.createMediaStreamSource(stream);
+        } catch (_) {
+            // ba'zi brauzerlar 16 kHz kontekstga mikrofon ulamaydi — oddiy kontekst bilan qayta
+            try { actx.close(); } catch (__) { }
+            actx = new AC();
+            micSrc = actx.createMediaStreamSource(stream);
+        }
+        proc = actx.createScriptProcessor(4096, 1, 1);
+        const mute = actx.createGain(); mute.gain.value = 0;
+        micSrc.connect(proc); proc.connect(mute); mute.connect(actx.destination);
+        proc.onaudioprocess = (e) => { if (sess) onAudio(e.inputBuffer.getChannelData(0)); };
         return true;
     }
     function closeMic() {
+        if (proc) { try { proc.disconnect(); } catch (_) { } proc.onaudioprocess = null; proc = null; }
+        if (micSrc) { try { micSrc.disconnect(); } catch (_) { } micSrc = null; }
         if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
         if (actx) { try { actx.close(); } catch (_) { } actx = null; }
-        analyser = null;
     }
 
-    function stopRecorder(send) {
-        clearInterval(vadTimer); vadTimer = null;
-        if (!recorder) return;
-        const r = recorder;
-        recorder = null;
-        if (!send) { r.onstop = null; listenToken++; }
-        if (r.state !== "inactive") { try { r.stop(); } catch (_) { } }
+    /* ---------- 16 kHz ga o'tkazish (kontekst 16 kHz bo'lmasa) ---------- */
+    function resampleTo16k(input, st) {
+        const rate = actx.sampleRate;
+        if (rate === 16000) return input.slice();
+        const step = rate / 16000, out = [];
+        let pos = st.pos;
+        while (pos < input.length - 1) {
+            const i = Math.floor(pos), f = pos - i;
+            const a = i < 0 ? st.prev : input[i];
+            out.push(a + (input[i + 1] - a) * f);
+            pos += step;
+        }
+        st.pos = pos - input.length;
+        st.prev = input[input.length - 1];
+        return Float32Array.from(out);
     }
 
-    /* Bitta oyatni tinglash: gap boshlanib, so'ng SILENCE_MS jim bo'lsa — yuboradi */
+    /* ---------- tinglash: o'qiyotganingizda bo'lakma-bo'lak tekshirish ----------
+     * Ovoz 16 kHz da yig'iladi. Qisqa to'xtashda (vaqf) bo'lak kesilib, darrov modelga
+     * yuboriladi — siz keyingi so'zlarni o'qiyotganda u tekshirilib turadi.
+     * Har bo'lakdan keyin shu paytgacha eshitilgan matn oyat bilan solishtiriladi:
+     * oyat to'liq va to'g'ri o'qilgan bo'lsa, oxirgi jimlikni kutmasdan darrov ochiladi. */
+    function endSession() {
+        if (sess) sess.closed = true;
+        sess = null;
+        listenToken++;
+    }
+
     function listen() {
         if (!on || !stream) return;
-        stopRecorder(false);
+        endSession();
         if (!target) target = firstUnpassed();
         markTarget();
         if (!target) { state = "done"; render(); return; }
@@ -323,80 +336,126 @@
             if (modelState === "error" || !worker) startModel();
             state = "loading"; render(); return;
         }
-        const token = ++listenToken;
         const verse = target;
-        chunks = [];
-        const mime = pickMime();
-        try { recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream); }
-        catch (_) { lastError = "Ёзишни бошлаб бўлмади"; state = "error"; render(); return; }
-        const rec = recorder;
-        rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
-        rec.onstop = () => {
-            if (token !== listenToken) return;
-            const type = rec.mimeType || mime || "audio/webm";
-            send(verse, new Blob(chunks, { type }), type);
+        const [s, a] = verse.split("-").map(n => parseInt(n, 10));
+        sess = {
+            token: ++listenToken, verse, s, a,
+            text: ayahText(s, a),
+            chunks: [], total: 0, segStart: 0, segSpeech: false,
+            rs: { pos: 0, prev: 0 },
+            noise: 0, noiseN: 0, loud: 0, spoke: false, quietSamples: 0,
+            texts: [], jobs: [], ended: false, closed: false, verdict: false
         };
-        rec.start(250);
+        sess.text.catch(() => { });
         state = "listening";
         render();
         scrollToTarget();
+    }
 
-        if (!analyser) return;
-        const buf = new Float32Array(analyser.fftSize);
-        const startAt = Date.now();
-        let noise = 0, noiseN = 0, loud = 0, spoke = false, quietSince = 0;
-        vadTimer = setInterval(() => {
-            if (token !== listenToken) { clearInterval(vadTimer); return; }
-            analyser.getFloatTimeDomainData(buf);
-            let sum = 0;
-            for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
-            const rms = Math.sqrt(sum / buf.length);
-            const now = Date.now();
-            if (now - startAt < 500) { noise += rms; noiseN++; return; }     // shovqin darajasini o'lchash
-            const thr = Math.max(0.012, (noiseN ? noise / noiseN : 0) * 2.5);
-            if (rms > thr) {
-                loud++;
-                if (loud >= 3) spoke = true;
-                quietSince = 0;
-            } else {
-                loud = 0;
-                if (spoke && !quietSince) quietSince = now;
+    function takeSamples(se, from, to) {      // [from, to) oralig'idagi namunalar
+        const out = new Float32Array(Math.max(0, to - from));
+        let off = 0, w = 0;
+        for (const c of se.chunks) {
+            const cs = off, ce = off + c.length;
+            if (ce > from && cs < to) {
+                const a = Math.max(from, cs) - cs, b = Math.min(to, ce) - cs;
+                out.set(c.subarray(a, b), w); w += b - a;
             }
-            if ((spoke && quietSince && now - quietSince >= SILENCE_MS) || now - startAt >= MAX_RECORD_MS) {
-                finishNow();
-            }
-        }, 100);
+            off = ce;
+        }
+        return out;
+    }
+
+    function cutSegment(se, at) {
+        const len = at - se.segStart;
+        if (len <= 0) return;
+        const hadSpeech = se.segSpeech;
+        const pcm = takeSamples(se, se.segStart, at);
+        se.segStart = at;
+        se.segSpeech = false;
+        if (!hadSpeech || len < 16000 * 0.3) return;
+        const idx = se.texts.length;
+        se.texts.push(null);
+        const job = transcribe(pcm).then(t => { se.texts[idx] = t; }, () => { se.texts[idx] = ""; se.failed = true; })
+            .then(() => evaluate(se));
+        se.jobs.push(job);
+    }
+
+    function onAudio(input) {
+        const se = sess;
+        if (!se || se.ended || !on || state !== "listening") return;
+        const x = resampleTo16k(input, se.rs);
+        if (!x.length) return;
+        se.chunks.push(x);
+        se.total += x.length;
+
+        let sum = 0;
+        for (let i = 0; i < x.length; i++) sum += x[i] * x[i];
+        const rms = Math.sqrt(sum / x.length);
+        if (se.total < 16000 * 0.5) { se.noise += rms; se.noiseN++; return; }   // shovqin darajasini o'lchash
+        const thr = Math.max(0.012, (se.noiseN ? se.noise / se.noiseN : 0) * 2.5);
+        if (rms > thr) {
+            se.loud++;
+            if (se.loud >= 2) { se.spoke = true; se.segSpeech = true; }
+            se.quietSamples = 0;
+        } else {
+            se.loud = 0;
+            if (se.spoke) se.quietSamples += x.length;
+        }
+        const segLen = se.total - se.segStart;
+        // qisqa to'xtash: to'xtash o'rtasidan kesamiz
+        if (se.segSpeech && se.quietSamples >= 16000 * PAUSE_MS / 1000 && segLen >= 16000 * MIN_SEG_S) {
+            cutSegment(se, se.total - Math.floor(se.quietSamples / 2));
+        } else if (segLen >= 16000 * MAX_SEG_S) {
+            cutSegment(se, se.total);
+        }
+        if ((se.spoke && se.quietSamples >= 16000 * SILENCE_MS / 1000) || se.total >= 16000 * MAX_RECORD_MS / 1000) {
+            finishNow();
+        }
     }
 
     function finishNow() {
-        if (state !== "listening" || !recorder) return;
+        const se = sess;
+        if (!se || se.ended || state !== "listening") return;
+        se.ended = true;
+        cutSegment(se, se.total);
+        se.chunks = [];
         state = "checking";
         render();
-        stopRecorder(true);
+        evaluate(se);
     }
 
-    async function send(verse, blob, type) {
-        if (!on) return;
-        if (blob.size < 2000) { lastResult = { passed: false, heard: "" }; listen(); return; }
-        state = "checking";
-        render();
-        const [s, a] = verse.split("-").map(n => parseInt(n, 10));
-        let res;
-        try {
-            const [text, pcm] = await Promise.all([ayahText(s, a), toPcm16k(blob)]);
-            const heard = pcm.length < 16000 * 0.3 ? "" : await transcribe(pcm);
-            res = ReciteCore.checkAyah(text, heard, s, a, ALLOW_CLOSE);
-        } catch (err) {
-            if (!on) return;
-            lastError = /text/.test(String(err && err.message))
-                ? "Оят матнини юклаб бўлмади. Интернетни текширинг, сўнг «Яна уриниш»ни босинг."
-                : "Текширишда хатолик бўлди. «Яна уриниш»ни босинг.";
-            state = "error";
-            render();
-            return;
+    async function evaluate(se) {
+        if (se.closed || se.verdict || !on) return;
+        let text;
+        try { text = await se.text; }
+        catch (_) {
+            if (!se.ended) return;
+            se.verdict = true;
+            lastError = "Оят матнини юклаб бўлмади. Интернетни текширинг, сўнг «Яна уриниш»ни босинг.";
+            state = "error"; render(); return;
         }
-        if (!on || verse !== target) return;      // bu orada boshqa oyat tanlangan
+        if (se.closed || se.verdict || !on) return;
+        // oldingi bo'laklar tayyor bo'lgan qismigacha
+        const ready = [];
+        for (const t of se.texts) { if (t == null) break; ready.push(t); }
+        const allDone = ready.length === se.texts.length;
+        const res = ReciteCore.checkAyah(text, ready.join(" "), se.s, se.a, ALLOW_CLOSE);
+        if (res.passed) { se.verdict = true; se.ended = true; done(se, res); return; }
+        if (se.ended && allDone) {
+            se.verdict = true;
+            if (se.failed && !ready.join("").trim()) {
+                lastError = "Текширишда хатолик бўлди. «Яна уриниш»ни босинг.";
+                state = "error"; render(); return;
+            }
+            done(se, res);
+        }
+    }
 
+    function done(se, res) {
+        if (se.closed || !on || se.verse !== target) return;
+        const verse = se.verse;
+        endSession();
         lastResult = res;
         if (res.passed) {
             passed.add(verse);
@@ -431,7 +490,7 @@
     }
     function stop() {
         on = false;
-        stopRecorder(false);
+        endSession();
         closeMic();
         state = "idle";
         target = null;
@@ -448,7 +507,7 @@
         const i = list.indexOf(target);
         target = list[i + 1] || null;
         lastResult = null;
-        if (!target) { stopRecorder(false); state = "done"; markTarget(); render(); return; }
+        if (!target) { endSession(); state = "done"; markTarget(); render(); return; }
         listen();
     }
     function hint() {      // oyatni ko'rsatib qo'yish (to'g'ri deb hisoblanmaydi)
