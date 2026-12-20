@@ -85,7 +85,7 @@
     let state = "idle";                 // idle | listening | checking | error | done
     let target = null;                  // hozir o'qilishi kerak bo'lgan oyat ("002-005")
     let stream = null, actx = null, micSrc = null, proc = null;
-    let sess = null, listenToken = 0, lastResult = null, lastError = "";
+    let sess = null, listenToken = 0, lastResult = null, lastError = "", noiseEst = null;
     let btn = null, panel = null;
 
     /* ---------- ёрдамчилар ---------- */
@@ -291,14 +291,36 @@
             actx = new AC();
             micSrc = actx.createMediaStreamSource(stream);
         }
-        proc = actx.createScriptProcessor(4096, 1, 1);
         const mute = actx.createGain(); mute.gain.value = 0;
+        // AudioWorklet alohida oqimda ishlaydi: kompyuter band bo'lsa ham ovoz uzilmaydi.
+        // Bo'lmasa (eski brauzer) — ScriptProcessor.
+        try {
+            if (!actx.audioWorklet) throw new Error("no worklet");
+            const code = `class Cap extends AudioWorkletProcessor {
+                constructor() { super(); this.buf = new Float32Array(2048); this.n = 0; }
+                process(inputs) {
+                    const ch = inputs[0] && inputs[0][0];
+                    if (ch) for (let i = 0; i < ch.length; i++) {
+                        this.buf[this.n++] = ch[i];
+                        if (this.n === this.buf.length) { this.port.postMessage(this.buf.slice()); this.n = 0; }
+                    }
+                    return true;
+                }
+            }
+            registerProcessor("recite-capture", Cap);`;
+            const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+            await actx.audioWorklet.addModule(url);
+            proc = new AudioWorkletNode(actx, "recite-capture");
+            proc.port.onmessage = (e) => { if (sess) onAudio(e.data); };
+        } catch (_) {
+            proc = actx.createScriptProcessor(4096, 1, 1);
+            proc.onaudioprocess = (e) => { if (sess) onAudio(e.inputBuffer.getChannelData(0)); };
+        }
         micSrc.connect(proc); proc.connect(mute); mute.connect(actx.destination);
-        proc.onaudioprocess = (e) => { if (sess) onAudio(e.inputBuffer.getChannelData(0)); };
         return true;
     }
     function closeMic() {
-        if (proc) { try { proc.disconnect(); } catch (_) { } proc.onaudioprocess = null; proc = null; }
+        if (proc) { try { proc.disconnect(); } catch (_) { } proc.onaudioprocess = null; if (proc.port) proc.port.onmessage = null; proc = null; }
         if (micSrc) { try { micSrc.disconnect(); } catch (_) { } micSrc = null; }
         if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
         if (actx) { try { actx.close(); } catch (_) { } actx = null; }
@@ -349,7 +371,7 @@
             token: ++listenToken,
             chunks: [], base: 0, total: 0, segStart: 0, segSpeech: false,
             rs: { pos: 0, prev: 0 },
-            noise: 0, noiseN: 0, loud: 0, spoke: false, quietSamples: 0,
+            loud: 0, spoke: false, quietSamples: 0,
             texts: [], nextIdx: 0, inflight: 0, buf: "", finalizeWanted: false,
             chain: Promise.resolve(), closed: false
         };
@@ -408,8 +430,10 @@
         let sum = 0;
         for (let i = 0; i < x.length; i++) sum += x[i] * x[i];
         const rms = Math.sqrt(sum / x.length);
-        if (se.total < 16000 * 0.5) { se.noise += rms; se.noiseN++; return; }   // shovqin darajasini o'lchash
-        const thr = Math.max(0.012, (se.noiseN ? se.noise / se.noiseN : 0) * 2.5);
+        // shovqin darajasi jim paytlarda asta-sekin o'lchanadi (sessiyalar orasida saqlanadi)
+        if (noiseEst == null) noiseEst = Math.min(rms, 0.02);
+        const thr = Math.max(0.012, Math.min(0.05, noiseEst * 2.5));
+        if (rms <= thr) noiseEst = noiseEst * 0.95 + rms * 0.05;
         if (rms > thr) {
             se.loud++;
             if (se.loud >= 2) { se.spoke = true; se.segSpeech = true; }
@@ -476,7 +500,10 @@
             const lastStatus = results[lastCur].status;
             const reachedNext = results.some(r => r.ayah === 2 && (r.status === "correct" || r.status === "close"));
             const tooLong = ReciteCore.words(se.buf).length > 2 * (curWords.length + 4);
-            if (lastStatus === "missing" && !reachedNext && !tooLong) return;     // oyat hali tugamadi
+            // oyat tugadi deb hisoblaymiz: oxirgi so'zi eshitildi yoki keyingi oyat boshlandi.
+            // (oxirgi so'z "noto'g'ri" bo'lsa, keyingi oyat boshlanishini kutamiz — adashib, ketma-ket oyatlarni xato deb belgilamaslik uchun)
+            const lastHeard = lastStatus === "correct" || lastStatus === "close";
+            if (!lastHeard && !reachedNext && !tooLong) return;
             const curHeard = results.slice(0, lastCur + 1).map(r => r.heard).filter(Boolean).join(" ");
             const rest = results.slice(lastCur + 1).map(r => r.heard).filter(Boolean).join(" ");
             const res = ReciteCore.checkAyah(curText, curHeard, s, a, ALLOW_CLOSE);
