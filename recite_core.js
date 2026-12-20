@@ -77,8 +77,9 @@
                 const c = cost[i][j];
                 if (c === Infinity) continue;
                 if (i < n && j < m) { const s = similarity(exp[i], heard[j]); relax(i + 1, j + 1, c + subCost(s), ["sub", s]); }
-                if (i < n) relax(i + 1, j, c + 1, ["del"]);
-                if (j < m) relax(i, j + 1, c + 1, ["ins"]);
+                // teng holatda so'zni oldinroq joylashtiramiz: oxirdagi tushgan/ortiqcha so'z biroz arzonroq
+                if (i < n) relax(i + 1, j, c + (j === m ? 0.99 : 1), ["del"]);
+                if (j < m) relax(i, j + 1, c + (i === n ? 0.99 : 1), ["ins"]);
                 if (i + 1 < n && j < m) {
                     const s = similarity(exp[i] + exp[i + 1], heard[j]);
                     if (s >= JOIN_LIMIT) relax(i + 2, j + 1, c + subCost(s), ["merge", s]);
@@ -113,13 +114,16 @@
     }
 
     /* Bitta oyatni tekshirish. allowClose: "deyarli to'g'ri" so'z ham o'tadimi */
+    /* Oyat so'zlari (1-oyat boshidagi basmala olib tashlanadi, Fotihadan tashqari) */
+    function ayahWords(ayahText, surah, ayah) {
+        let p = String(ayahText || "").split(/\s+/).filter(Boolean);
+        if (ayah === 1 && surah !== 1 && surah !== 9 && p.length > 4 &&
+            p.slice(0, 4).every((w, k) => similarity(normalize(w), BISMILLAH[k]) === 1)) p = p.slice(4);
+        return p;
+    }
+
     function checkAyah(ayahText, heardText, surah, ayah, allowClose) {
-        let text = String(ayahText || "");
-        if (ayah === 1 && surah !== 1 && surah !== 9) {      // oyat 1 boshidagi basmalani olib tashlash
-            const p = text.split(/\s+/);
-            if (p.length > 4 && p.slice(0, 4).every((w, k) => similarity(normalize(w), BISMILLAH[k]) === 1)) text = p.slice(4).join(" ");
-        }
-        const expected = text.split(/\s+/).filter(Boolean).map(w => [ayah, w]);
+        const expected = ayahWords(ayahText, surah, ayah).map(w => [ayah, w]);
         const results = align(expected, heardText, surah, ayah);
         const ok = allowClose === false ? ["correct"] : ["correct", "close"];
         const counts = { correct: 0, close: 0, wrong: 0, missing: 0, extra: 0 };
@@ -135,7 +139,7 @@
         };
     }
 
-    const api = { normalize, words, similarity, align, checkAyah };
+    const api = { normalize, words, similarity, align, checkAyah, ayahWords };
     if (typeof module !== "undefined" && module.exports) module.exports = api;
     else root.ReciteCore = api;
 })(typeof window !== "undefined" ? window : globalThis);

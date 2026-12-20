@@ -8,7 +8,7 @@
  *
  * Yangi versiya chiqarganda CACHE_VERSION ni oshiring (masalan v2).
  */
-const CACHE_VERSION = 'v19';
+const CACHE_VERSION = 'v20';
 const SHELL_CACHE = `quran-shell-${CACHE_VERSION}`;
 const IMAGE_CACHE = 'quran-images-v1';   // rasmlar versiyaga bog'lanmagan: yangilanganda qayta yuklanmasin
 const FONT_CACHE = 'quran-fonts-v1';
@@ -38,7 +38,8 @@ self.addEventListener('install', (event) => {
 });
 
 self.addEventListener('activate', (event) => {
-  const keep = [SHELL_CACHE, IMAGE_CACHE, FONT_CACHE];
+  // transformers-cache: qiroat modeli (~120 MB) — yangilanishda o'chirilmasin
+  const keep = [SHELL_CACHE, IMAGE_CACHE, FONT_CACHE, 'transformers-cache'];
   event.waitUntil(
     caches.keys()
       .then((keys) => Promise.all(keys.filter((k) => !keep.includes(k)).map((k) => caches.delete(k))))
