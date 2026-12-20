@@ -22,8 +22,8 @@
     const ALLOW_CLOSE = true;           // "deyarli to'g'ri" so'z ham o'tadi (false — qattiqroq)
 
     const SILENCE_MS = 1500;            // gapdan keyin shuncha jimlik bo'lsa — o'qish tugadi
-    const PAUSE_MS = 400;               // qisqa to'xtash (vaqf) — shu joyda bo'lak kesilib, darrov tekshiriladi
-    const MIN_SEG_S = 1.0;              // bo'lak shundan qisqa bo'lsa, keyingisiga qo'shiladi
+    const PAUSE_MS = 450;               // qisqa to'xtash (vaqf) — shu joyda bo'lak kesilib, darrov tekshiriladi
+    const MIN_SEG_S = 2.5;              // bo'lak shundan qisqa bo'lsa, keyingisiga qo'shiladi (qisqa bo'lakda model adashadi)
     const MAX_SEG_S = 12;               // to'xtamay o'qilsa ham shuncha soniyada bo'lak kesiladi
     const MAX_RECORD_MS = 180000;       // bitta oyat uchun eng ko'pi 3 daqiqa
     const CHECK_TIMEOUT_MS = 90000;     // bitta oyatni tekshirish uchun eng ko'p vaqt
@@ -40,9 +40,10 @@
         worker.onmessage = (e) => {
             const m = e.data || {};
             if (m.type === "progress") { modelPct = m.total ? Math.round(100 * m.loaded / m.total) : 0; if (state === "loading") render(); }
-            else if (m.type === "ready") { modelState = "ready"; if (on && state === "loading") listen(); }
+            else if (m.type === "ready") { modelState = "ready"; window.__reciteDebug = { device: m.device, runs: [] }; if (on && state === "loading") listen(); }
             else if (m.type === "text" || m.type === "error") {
                 if (m.type === "error" && m.id == null) { modelState = "error"; modelErr = m.message; worker = null; if (on) { state = "error"; lastError = "Моделни юклаб бўлмади. Интернетни текширинг, сўнг «Яна уриниш»ни босинг."; render(); } return; }
+                if (m.type === "text" && window.__reciteDebug) window.__reciteDebug.runs.push([m.ms, m.text]);
                 const p = pending.get(m.id);
                 if (p) { pending.delete(m.id); m.type === "text" ? p.resolve(m.text) : p.reject(new Error(m.message)); }
             }
