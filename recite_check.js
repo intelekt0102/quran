@@ -5,12 +5,12 @@
  * To'g'ri o'qisangiz — oyat ochiladi va keyingi oyatga o'tadi.
  * Xato o'qisangiz — oyat yopiq qoladi, xatolar ko'rsatiladi, qayta o'qiysiz.
  *
- * Ovoz "Quran Recitation Checker" serveriga (Hugging Face Space) yuboriladi,
- * u Whisper modeli bilan matnga aylantirib, Qur'on matni bilan solishtiradi.
- *
- * SOZLASH: pastdagi RECITE_API_URL ga Space manzilingizni yozing, masalan:
- *   "https://ismingiz-quran-checker.hf.space"
- * (yoki brauzer konsolida: localStorage.setItem("reciteApiUrl", "https://..."))
+ * Hammasi brauzerning o'zida ishlaydi, server kerak emas:
+ *   - recite_worker.js: Whisper modeli ovozni matnga aylantiradi (alohida oqimda);
+ *   - recite_core.js: matnni oyat bilan so'zma-so'z solishtiradi;
+ *   - oyat matni jsDelivr orqali olinadi (fawazahmed0/quran-api, "quran-simple").
+ * Birinchi marta model (~130 MB) yuklanadi va brauzer keshida saqlanadi.
+ * Ovoz hech qayerga yuborilmaydi.
  *
  * Asl kodga tegmaydi: mavjud funksiyalarni o'rab oladi (study-tools kabi).
  * Tugma: pastki chap paneldagi 🎙✓ yoki Q tugmasi.
@@ -18,16 +18,72 @@
 (function () {
     "use strict";
 
-    const RECITE_API_URL = "";          // ← Space manzilini shu yerga yozing
+    const QURAN_TEXT_URL = "https://cdn.jsdelivr.net/gh/fawazahmed0/quran-api@1/editions/ara-quransimple";
+    const ALLOW_CLOSE = true;           // "deyarli to'g'ri" so'z ham o'tadi (false — qattiqroq)
 
     const SILENCE_MS = 2000;            // gapdan keyin shuncha jimlik bo'lsa — o'qish tugadi
     const MAX_RECORD_MS = 180000;       // bitta oyat uchun eng ko'pi 3 daqiqa
-    const REQUEST_TIMEOUT_MS = 120000;  // server javobini kutish (birinchi marta sekin)
+    const CHECK_TIMEOUT_MS = 90000;     // bitta oyatni tekshirish uchun eng ko'p vaqt
 
-    function apiBase() {
-        let u = "";
-        try { u = localStorage.getItem("reciteApiUrl") || ""; } catch (_) { }
-        return (u || RECITE_API_URL || "").trim().replace(/\/+$/, "");
+    /* ---------- model (Web Worker) ---------- */
+    let worker = null, modelState = "none", modelPct = 0, modelErr = "", reqId = 0;
+    const pending = new Map();
+    function startModel() {
+        if (worker) return;
+        modelState = "loading"; modelPct = 0;
+        try {
+            worker = new Worker("recite_worker.js", { type: "module" });
+        } catch (e) { modelState = "error"; modelErr = String(e.message || e); render(); return; }
+        worker.onmessage = (e) => {
+            const m = e.data || {};
+            if (m.type === "progress") { modelPct = m.total ? Math.round(100 * m.loaded / m.total) : 0; if (state === "loading") render(); }
+            else if (m.type === "ready") { modelState = "ready"; if (on && state === "loading") listen(); }
+            else if (m.type === "text" || m.type === "error") {
+                if (m.type === "error" && m.id == null) { modelState = "error"; modelErr = m.message; worker = null; if (on) { state = "error"; lastError = "Моделни юклаб бўлмади. Интернетни текширинг, сўнг «Яна уриниш»ни босинг."; render(); } return; }
+                const p = pending.get(m.id);
+                if (p) { pending.delete(m.id); m.type === "text" ? p.resolve(m.text) : p.reject(new Error(m.message)); }
+            }
+        };
+        worker.onerror = () => { modelState = "error"; worker = null; if (on) { state = "error"; lastError = "Моделни ишга тушириб бўлмади (браузер жуда эски бўлиши мумкин)."; render(); } };
+        worker.postMessage({ type: "load" });
+    }
+    function transcribe(pcm) {
+        return new Promise((resolve, reject) => {
+            if (!worker) { reject(new Error("no model")); return; }
+            const id = ++reqId;
+            pending.set(id, { resolve, reject });
+            setTimeout(() => { if (pending.has(id)) { pending.delete(id); reject(new Error("timeout")); } }, CHECK_TIMEOUT_MS);
+            worker.postMessage({ type: "transcribe", id, audio: pcm }, [pcm.buffer]);
+        });
+    }
+
+    /* ---------- oyat matni ---------- */
+    const surahText = {};
+    async function ayahText(s, a) {
+        if (!surahText[s]) {
+            const key = "quranSimple_v1:" + s;
+            let list = null;
+            try { list = JSON.parse(localStorage.getItem(key)); } catch (_) { }
+            if (!list) {
+                const r = await fetch(`${QURAN_TEXT_URL}/${s}.json`);
+                if (!r.ok) throw new Error("text " + r.status);
+                list = (await r.json()).chapter.map(x => x.text);
+                try { localStorage.setItem(key, JSON.stringify(list)); } catch (_) { }
+            }
+            surahText[s] = list;
+        }
+        return surahText[s][a - 1];
+    }
+
+    /* ---------- ovozni 16 kHz ga o'tkazish ---------- */
+    async function toPcm16k(blob) {
+        const buf = await blob.arrayBuffer();
+        const Ctx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+        const decoded = await new Ctx(1, 16000, 16000).decodeAudioData(buf);
+        const off = new Ctx(1, Math.max(1, Math.ceil(decoded.duration * 16000)), 16000);
+        const src = off.createBufferSource();
+        src.buffer = decoded; src.connect(off.destination); src.start();
+        return (await off.startRendering()).getChannelData(0).slice();
     }
 
     /* ---------- ҳолат ---------- */
@@ -163,6 +219,8 @@
         if (state === "listening") {
             text = `<span class="rc-dot"></span>Ўқинг: <b>${esc(label(target))}</b>. Тугатгач бир оз жим туринг ёки «Тугатдим»ни босинг.`;
             buttons = `<button data-act="done">✓ Тугатдим</button><button data-act="skip">Кейингиси ⏭</button><button data-act="hint">👁 Кўрсатма</button>`;
+        } else if (state === "loading") {
+            text = `⏳ Модель юкланмоқда${modelPct ? " · " + modelPct + "%" : ""}... Биринчи марта бир неча дақиқа олиши мумкин, кейин тез очилади.`;
         } else if (state === "checking") {
             text = "⏳ Текширилмоқда...";
         } else if (state === "error") {
@@ -261,6 +319,10 @@
         if (!target) target = firstUnpassed();
         markTarget();
         if (!target) { state = "done"; render(); return; }
+        if (modelState !== "ready") {
+            if (modelState === "error" || !worker) startModel();
+            state = "loading"; render(); return;
+        }
         const token = ++listenToken;
         const verse = target;
         chunks = [];
@@ -319,26 +381,20 @@
         state = "checking";
         render();
         const [s, a] = verse.split("-").map(n => parseInt(n, 10));
-        const fd = new FormData();
-        fd.append("audio", blob, `ayah.${extFor(type)}`);
-        fd.append("surah", String(s));
-        fd.append("ayah", String(a));
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
         let res;
         try {
-            const r = await fetch(`${apiBase()}/api/check`, { method: "POST", body: fd, signal: ctrl.signal });
-            if (!r.ok) throw new Error("HTTP " + r.status);
-            res = await r.json();
+            const [text, pcm] = await Promise.all([ayahText(s, a), toPcm16k(blob)]);
+            const heard = pcm.length < 16000 * 0.3 ? "" : await transcribe(pcm);
+            res = ReciteCore.checkAyah(text, heard, s, a, ALLOW_CLOSE);
         } catch (err) {
-            clearTimeout(timer);
             if (!on) return;
-            lastError = "Серверга уланиб бўлмади. Интернетни ва сервер манзилини текширинг, сўнг «Яна уриниш»ни босинг.";
+            lastError = /text/.test(String(err && err.message))
+                ? "Оят матнини юклаб бўлмади. Интернетни текширинг, сўнг «Яна уриниш»ни босинг."
+                : "Текширишда хатолик бўлди. «Яна уриниш»ни босинг.";
             state = "error";
             render();
             return;
         }
-        clearTimeout(timer);
         if (!on || verse !== target) return;      // bu orada boshqa oyat tanlangan
 
         lastResult = res;
@@ -359,17 +415,17 @@
 
     /* ---------- бошқарув ---------- */
     async function start() {
-        if (!apiBase()) {
-            showStatus("Сервер манзили ёзилмаган: recite_check.js даги RECITE_API_URL", 5000);
+        if (typeof ReciteCore === "undefined" || !window.Worker) {
+            showStatus("Бу браузерда қироатни текшириб бўлмайди", 4000);
             return;
         }
         if (!(await openMic())) return;
+        startModel();
         if (!document.body.classList.contains("memorize-masked")) memorizeResetPage();   // oyatlarni yopish
         try { audio.pause(); preloadAudio.pause(); playBtn.innerHTML = ICONS.play; } catch (_) { }
         on = true;
         lastResult = null;
         target = firstUnpassed();
-        fetch(`${apiBase()}/api/health`).catch(() => { });   // serverni uyg'otish
         showStatus("Қироат билан очиш ёқилди", 1800);
         listen();
     }

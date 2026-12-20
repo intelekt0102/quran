@@ -21,7 +21,9 @@ const SHELL_FILES = [
   './translation.js',
   './Alijon_qori_timings.js',
   './Husary_qori_timings.js',
+  './recite_core.js',
   './recite_check.js',
+  './recite_worker.js',
   './manifest.json',
   './icon-192.png',
   './icon-512.png'
